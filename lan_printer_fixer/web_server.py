@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .admin import is_admin, relaunch_as_admin
-from .auto_fixer import AutoWatchdog, auto_fix_specific_printer
+from .auto_fixer import AutoWatchdog, auto_fix_specific_printer, validate_printer_for_print
 from .document_printer import (
     PreparedDocument,
     prepare_document,
@@ -430,6 +430,15 @@ def create_app() -> FastAPI:
         if req.auto_fix_first:
             fix_report = auto_fix_specific_printer(printer_name=req.printer_name, run_driver_check=False)
 
+        ready, reason_code, ready_msg = validate_printer_for_print(req.printer_name)
+        if not ready:
+            return {
+                "ok": False,
+                "reason": reason_code,
+                "message": ready_msg,
+                "auto_fix": fix_report,
+            }
+
         ok, msg = print_pdf_file(
             prep.pdf_path,
             printer_name=req.printer_name,
@@ -438,7 +447,7 @@ def create_app() -> FastAPI:
             grayscale=req.grayscale,
             job_title=prep.original_name,
         )
-        return {"ok": ok, "message": msg, "auto_fix": fix_report}
+        return {"ok": ok, "reason": "ok" if ok else "print_error", "message": msg, "auto_fix": fix_report}
 
     return app
 

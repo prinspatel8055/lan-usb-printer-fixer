@@ -173,6 +173,23 @@ class TestWebApiEndpoints(unittest.TestCase):
                 self.assertEqual(r_prev.status_code, 200)
                 self.assertTrue(r_prev.content.startswith(b"\x89PNG"))
 
+                # Pre-print validation should prevent jamming an unplugged USB printer
+                r_send = client.post(
+                    "/api/print/send",
+                    json={
+                        "doc_id": up_json["doc_id"],
+                        "printer_name": "EPSON M200 Series",
+                        "copies": 1,
+                        "page_range": "1",
+                        "grayscale": False,
+                        "auto_fix_first": False,
+                    },
+                )
+                self.assertEqual(r_send.status_code, 200)
+                send_json = r_send.json()
+                self.assertFalse(send_json["ok"])
+                self.assertEqual(send_json["reason"], "usb_unplugged")
+
 
 class TestTranslations(unittest.TestCase):
     def test_all_english_keys_exist_in_gujarati(self) -> None:

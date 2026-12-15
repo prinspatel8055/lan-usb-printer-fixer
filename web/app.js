@@ -256,7 +256,10 @@ function populatePrinterSelect(sel, list, includeAllOption) {
   list.forEach((p) => {
     const opt = document.createElement("option");
     opt.value = p.name;
-    const tag = p.work_offline ? "Offline" : p.status;
+    let tag = p.work_offline ? "Offline" : p.status;
+    if (p.port_type === "USB" && appState && (!appState.usb_devices || appState.usb_devices.length === 0)) {
+      tag = "USB Unplugged";
+    }
     opt.textContent = `${p.name} [${p.port_type} • ${tag}]`;
     sel.appendChild(opt);
   });
@@ -670,6 +673,9 @@ function initEvents() {
     if (!uploadedDoc) return;
     const printer = $("printPrinterSelect").value;
     if (!printer) { toast("Select a printer first", "err"); return; }
+    const alertBox = $("printAlertBox");
+    alertBox.classList.remove("hidden");
+    alertBox.innerHTML = `<div class="step-item">Checking printer &amp; sending document...</div>`;
     $("btnSendPrint").disabled = true;
     try {
       const res = await apiJson("/api/print/send", {
@@ -684,9 +690,20 @@ function initEvents() {
           auto_fix_first: $("chkAutoFixPrint").checked,
         }),
       });
+      if (res.ok) {
+        alertBox.innerHTML = `<div class="step-item ok"><strong>✔ Print Sent</strong><div class="small muted">${res.message}</div></div>`;
+      } else {
+        const lanBtn = (res.reason === "usb_unplugged" || res.reason === "lan_unreachable")
+          ? `<div class="mt-10"><button class="btn btn-sm btn-primary" id="btnJumpLanFromPrint">🌐 Go to LAN Printer Scanner</button></div>`
+          : "";
+        alertBox.innerHTML = `<div class="step-item fail"><strong>✖ Print Blocked / Error</strong><div class="small">${res.message}</div>${lanBtn}</div>`;
+        const jumpBtn = $("btnJumpLanFromPrint");
+        if (jumpBtn) jumpBtn.onclick = () => { switchTab("lan"); scanLan(); };
+      }
       toast(res.message, res.ok ? "ok" : "err");
       refreshState(true);
     } catch (err) {
+      alertBox.innerHTML = `<div class="step-item fail">✖ ${err.message}</div>`;
       toast(err.message, "err");
     } finally {
       $("btnSendPrint").disabled = false;

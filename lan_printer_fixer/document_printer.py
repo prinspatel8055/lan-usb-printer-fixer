@@ -332,7 +332,7 @@ def print_pdf_file(
                 dpi_x = hdc.GetDeviceCaps(win32con.LOGPIXELSX) or 300
                 dpi_y = hdc.GetDeviceCaps(win32con.LOGPIXELSY) or 300
 
-                render_dpi = min(240, max(150, min(dpi_x, dpi_y)))
+                render_dpi = min(150, max(120, min(dpi_x, dpi_y)))
                 scale = render_dpi / 72.0
 
                 safe_title = re.sub(r"[^\w\-. ()]+", "_", job_title)[:80]

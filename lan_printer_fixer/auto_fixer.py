@@ -13,10 +13,12 @@ from .network_scanner import check_tcp_port, ping_host
 from .printer_manager import (
     PrinterInfo,
     bind_printer_to_lan_ip,
+    cancel_print_job,
     clear_printer_offline_and_pause,
     clear_stuck_spooler_queue,
     disable_snmp_on_port,
     get_spooler_health,
+    list_print_jobs,
     list_printers,
     restart_spooler,
 )
@@ -44,14 +46,16 @@ def auto_fix_specific_printer(
     """Automatically diagnose and fix software issues for a selected printer (or all physical printers)."""
     steps: list[FixStep] = []
 
-    # 1. Spooler check & repair
+    # 1. Spooler check & repair (avoid failing non-admin restart if Spooler is already healthy)
     health = get_spooler_health()
     if health.service_status.lower() != "running" or health.stuck_files_count > 0:
         ok, msg = clear_stuck_spooler_queue()
         steps.append(FixStep("Clear Stuck Spool Queue & Restart Spooler", ok, msg))
-    else:
+    elif is_admin():
         ok, msg = restart_spooler()
         steps.append(FixStep("Refresh Print Spooler Service", ok, msg))
+    else:
+        steps.append(FixStep("Print Spooler Check", True, "Print Spooler is Running (0 stuck spool files)."))
 
     printers = list_printers()
     physical = [p for p in printers if not p.is_virtual]
@@ -75,7 +79,19 @@ def auto_fix_specific_printer(
     usb_devices = list_usb_printer_devices()
 
     for p in targets:
-        # 2. Clear Offline & Paused flags
+        # 2. Clear any errored/retained print jobs so queue isn't jammed
+        if p.job_count > 0 or "error" in p.status.lower():
+            jobs = list_print_jobs(p.name)
+            cleared_cnt = 0
+            for j in jobs:
+                if any(tok in j.job_status.lower() for tok in ("error", "retained", "blocked", "offline")):
+                    c_ok, _ = cancel_print_job(p.name, j.job_id)
+                    if c_ok:
+                        cleared_cnt += 1
+            if cleared_cnt > 0:
+                steps.append(FixStep(f"Clear Errored Jobs ({p.name})", True, f"Cancelled {cleared_cnt} stuck/error print job(s)."))
+
+        # 3. Clear Offline & Paused flags
         if p.work_offline or p.status.lower() in ("offline", "paused", "error"):
             ok, msg = clear_printer_offline_and_pause(p.name)
             steps.append(FixStep(f"Clear Offline / Pause ({p.name})", ok, msg))
@@ -135,7 +151,16 @@ def auto_fix_specific_printer(
                     ),
                     None,
                 )
-                if matched_usb and matched_usb.needs_driver and run_driver_check:
+                if not usb_devices:
+                    steps.append(
+                        FixStep(
+                            f"USB Cable Check ({p.name})",
+                            False,
+                            f"'{p.name}' is on {p.port_name} (USB), but NO USB printer cable is plugged in! "
+                            "Plug in the USB cable OR go to 'LAN Printer Scanner' to connect/install your LAN printer.",
+                        )
+                    )
+                elif matched_usb and matched_usb.needs_driver and run_driver_check:
                     enable_usb_printer_device(matched_usb.instance_id)
                     d_ok, d_msg, _ = auto_download_and_install_driver(
                         matched_usb.friendly_name, matched_usb.hardware_ids
@@ -159,6 +184,49 @@ def auto_fix_specific_printer(
         "steps": [{"title": s.title, "ok": s.ok, "message": s.message} for s in steps],
         "summary": f"Completed {passed}/{len(steps)} repair step(s).",
     }
+
+
+def validate_printer_for_print(printer_name: str) -> tuple[bool, str, str]:
+    """Verify a Windows printer has an active physical path before spooling a job.
+
+    Returns (ok, reason_code, message).
+    """
+    printers = list_printers()
+    p = next((x for x in printers if x.name == printer_name), None)
+    if p is None:
+        return False, "not_found", f"Printer '{printer_name}' not found in Windows."
+
+    # Clear any previously failed/retained jobs so they don't block the queue
+    if p.job_count > 0 or "error" in p.status.lower():
+        for j in list_print_jobs(p.name):
+            if any(tok in j.job_status.lower() for tok in ("error", "retained", "blocked")):
+                cancel_print_job(p.name, j.job_id)
+
+    if p.port_type == "USB":
+        usb_devices = list_usb_printer_devices()
+        if not usb_devices:
+            return (
+                False,
+                "usb_unplugged",
+                f"'{p.name}' haal {p.port_name} (USB) port par set chhe ane USB cable connect nathi! "
+                "LAN Printer use karva 'LAN Printer Scanner' tab ma jai scan karine '+ Auto-Install' athva 'Switch to LAN IP' dabavo.",
+            )
+
+    if p.port_type == "TCP/IP (LAN)" and p.port_host_address:
+        ip = p.port_host_address
+        p9100 = check_tcp_port(ip, 9100, timeout=0.9)
+        p631 = check_tcp_port(ip, 631, timeout=0.9)
+        p515 = check_tcp_port(ip, 515, timeout=0.9)
+        if p9100 is None and p631 is None and p515 is None:
+            ping_ok, _ = ping_host(ip)
+            if not ping_ok:
+                return (
+                    False,
+                    "lan_unreachable",
+                    f"LAN Printer '{p.name}' ({ip}) unreachable chhe. LAN cable ane printer power check karo.",
+                )
+
+    return True, "ok", "Printer is ready."
 
 
 @dataclass
