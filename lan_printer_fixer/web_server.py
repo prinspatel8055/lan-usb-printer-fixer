@@ -49,6 +49,7 @@ from .printer_manager import (
     clear_stuck_spooler_queue,
     disable_snmp_on_port,
     get_spooler_health,
+    install_discovered_lan_printer,
     list_print_jobs,
     list_printers,
     restart_spooler,
@@ -98,6 +99,13 @@ class BindLanRequest(BaseModel):
     port_number: int = 9100
     disable_snmp: bool = True
     mode: str = "switch"  # "switch" or "add_copy"
+
+
+class InstallDiscoveredLanRequest(BaseModel):
+    ip_address: str
+    model_name: str = ""
+    open_ports: list[int] = []
+    disable_snmp: bool = True
 
 
 class PrinterActionRequest(BaseModel):
@@ -282,6 +290,16 @@ def create_app() -> FastAPI:
                 port_number=req.port_number,
                 disable_snmp=req.disable_snmp,
             )
+        return {"ok": ok, "message": msg}
+
+    @app.post("/api/lan/install-printer")
+    def api_install_discovered_lan(req: InstallDiscoveredLanRequest) -> dict[str, Any]:
+        ok, msg = install_discovered_lan_printer(
+            req.ip_address,
+            model_name=req.model_name,
+            open_ports=req.open_ports,
+            disable_snmp=req.disable_snmp,
+        )
         return {"ok": ok, "message": msg}
 
     @app.post("/api/printers/action")

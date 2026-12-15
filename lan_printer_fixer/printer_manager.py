@@ -398,6 +398,104 @@ def add_lan_printer_copy(
     return False, f"Failed to add LAN printer '{target_name}'{hint}: {res.stderr or res.stdout}"
 
 
+def list_installed_drivers() -> list[str]:
+    """Return names of printer drivers currently registered in Windows."""
+    ps = "Get-PrinterDriver -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name | ConvertTo-Json"
+    data, err = run_powershell_json(ps, timeout=12)
+    if err or not data:
+        return []
+    if isinstance(data, str):
+        return [data]
+    return [str(x) for x in data if x]
+
+
+def install_discovered_lan_printer(
+    ip_address: str,
+    model_name: str = "",
+    open_ports: list[int] | None = None,
+    disable_snmp: bool = True,
+) -> tuple[bool, str]:
+    """Auto-install a newly discovered LAN printer in Windows using the best available driver or IPP."""
+    try:
+        ip_obj = ipaddress.IPv4Address(ip_address.strip())
+    except ValueError:
+        return False, f"Invalid IPv4 address: {ip_address}"
+
+    ip_str = str(ip_obj)
+    ports = open_ports or [9100, 631]
+    clean_model = re.sub(r'[\\/:*?"<>|]', " ", model_name).strip()
+    printer_name = (f"{clean_model} (LAN)" if clean_model else f"LAN Printer ({ip_str})")[:120]
+    q_name = _ps_quote(printer_name)
+
+    drivers = list_installed_drivers()
+    lower_model = clean_model.lower()
+    tokens = [t for t in re.split(r"[^a-z0-9]+", lower_model) if len(t) >= 3 and t not in ("series", "printer", "network")]
+
+    chosen_driver = ""
+    # 1. Exact/strong model match (e.g. L6170, M200)
+    for drv in drivers:
+        dl = drv.lower()
+        if any(tok in dl for tok in tokens if any(ch.isdigit() for ch in tok)):
+            chosen_driver = drv
+            break
+
+    # 2. Brand class driver match
+    if not chosen_driver and "epson" in lower_model:
+        for preferred in ("Epson ESC/P-R V4 Class Driver", "Epson ESC/P Standard 10 V4 Class Driver"):
+            if preferred in drivers:
+                chosen_driver = preferred
+                break
+
+    if not chosen_driver:
+        for drv in drivers:
+            dl = drv.lower()
+            if any(tok in dl for tok in tokens) and "microsoft" not in dl:
+                chosen_driver = drv
+                break
+
+    # 3. If a vendor/model TCP/IP driver was matched and 9100 is open, bind via Standard TCP/IP Port
+    if chosen_driver and 9100 in ports:
+        ok, port_name, msg = create_tcpip_port(ip_str, port_number=9100, disable_snmp=disable_snmp)
+        if not ok:
+            return False, msg
+        q_drv = _ps_quote(chosen_driver)
+        q_port = _ps_quote(port_name)
+        ps = rf"""
+        $exists = Get-Printer -Name {q_name} -ErrorAction SilentlyContinue
+        if ($exists) {{
+            Set-Printer -Name {q_name} -PortName {q_port}
+        }} else {{
+            Add-Printer -Name {q_name} -DriverName {q_drv} -PortName {q_port}
+        }}
+        "Installed '{printer_name}' on {port_name} using driver '{chosen_driver}'."
+        """
+        res = run_powershell(ps, timeout=25)
+        if res.ok:
+            return True, f"Installed '{printer_name}' ({ip_str}:9100) using driver '{chosen_driver}'."
+        hint = " (Run as Administrator)" if not is_admin() else ""
+        return False, f"Failed to install '{printer_name}'{hint}: {res.stderr or res.stdout}"
+
+    # 4. Fallback: Windows driverless IPP (Port 631) using Microsoft IPP Class Driver
+    if 631 in ports:
+        ipp_url = f"http://{ip_str}:631/ipp/print"
+        q_ipp = _ps_quote(ipp_url)
+        ps_ipp = rf"""
+        Add-PrinterDriver -Name 'Microsoft IPP Class Driver' -ErrorAction SilentlyContinue
+        $exists = Get-Printer -IppURL {q_ipp} -ErrorAction SilentlyContinue
+        if (-not $exists) {{
+            Add-Printer -IppURL {q_ipp} -ErrorAction Stop
+        }}
+        "Installed IPP network printer via $({q_ipp})."
+        """
+        res = run_powershell(ps_ipp, timeout=30)
+        if res.ok:
+            return True, f"Installed '{clean_model or ip_str}' via Windows IPP ({ipp_url})."
+        hint = " (Run as Administrator)" if not is_admin() else ""
+        return False, f"IPP auto-install failed{hint}: {res.stderr or res.stdout}"
+
+    return False, f"No matching driver found for '{clean_model or ip_str}' and port 631 (IPP) is closed. Install vendor driver or select an existing driver."
+
+
 def set_default_printer(printer_name: str) -> tuple[bool, str]:
     """Set the specified printer as the Windows default printer."""
     q_name = _ps_quote(printer_name)

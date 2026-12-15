@@ -586,11 +586,29 @@ function renderLanResults(devices) {
       <td>${d.latency_ms != null ? d.latency_ms + " ms" : "-"}</td>
       <td>
         <div class="btn-row" style="margin:0">
-          <button class="btn btn-sm btn-primary btn-use-ip">Use IP</button>
+          <button class="btn btn-sm btn-primary btn-install-lan">+ Auto-Install</button>
+          <button class="btn btn-sm btn-outline btn-use-ip">Use IP</button>
           <a class="btn btn-sm btn-outline" href="http://${d.ip}/" target="_blank" rel="noopener">Web Config</a>
         </div>
       </td>
     `;
+    tr.querySelector(".btn-install-lan").onclick = async () => {
+      toast(`Installing '${d.display_name}' (${d.ip}) in Windows...`);
+      try {
+        const res = await apiJson("/api/lan/install-printer", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ip_address: d.ip,
+            model_name: d.display_name,
+            open_ports: d.open_ports || [],
+            disable_snmp: $("chkDisableSnmp").checked,
+          }),
+        });
+        toast(res.message, res.ok ? "ok" : "err");
+        refreshState(true);
+      } catch (err) { toast(err.message, "err"); }
+    };
     tr.querySelector(".btn-use-ip").onclick = () => {
       $("bindIpInput").value = d.ip;
       $("autoFixIp").value = d.ip;
