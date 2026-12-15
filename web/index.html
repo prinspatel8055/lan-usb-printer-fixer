@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart Printer Studio — LAN, USB, Auto-Fix &amp; Direct Print</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">🖨️</div>
+        <div>
+          <div class="brand-title">Smart Printer</div>
+          <div class="brand-sub">LAN • USB • Auto-Fix</div>
+        </div>
+      </div>
+
+      <nav class="nav-menu">
+        <button class="nav-item active" data-tab="dashboard">
+          <span>⚡</span> <span data-i18n="nav_dashboard">Dashboard &amp; Auto-Fix</span>
+        </button>
+        <button class="nav-item" data-tab="print">
+          <span>📄</span> <span data-i18n="nav_print">Print PDF / Word</span>
+        </button>
+        <button class="nav-item" data-tab="lan">
+          <span>🌐</span> <span data-i18n="nav_lan">LAN Printer Scanner</span>
+        </button>
+        <button class="nav-item" data-tab="usb">
+          <span>🔌</span> <span data-i18n="nav_usb">USB &amp; Auto-Driver</span>
+        </button>
+        <button class="nav-item" data-tab="system">
+          <span>🛠️</span> <span data-i18n="nav_system">Printers, Queue &amp; Firewall</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="watchdog-box">
+          <div class="watchdog-row">
+            <span class="dot pulse" id="wdDot"></span>
+            <strong data-i18n="watchdog_title">Auto-Watchdog</strong>
+          </div>
+          <p class="muted small" data-i18n="watchdog_desc">Auto-detects USB plug-in &amp; heals Spooler</p>
+          <label class="switch-row">
+            <input type="checkbox" id="chkWatchdog" checked />
+            <span data-i18n="watchdog_enable">Live USB Monitor</span>
+          </label>
+          <label class="switch-row">
+            <input type="checkbox" id="chkAutoHeal" checked />
+            <span data-i18n="watchdog_heal">Auto-Fix &amp; Driver</span>
+          </label>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <h1 id="pageHeading" data-i18n="hdr_title">Smart Printer Control Center</h1>
+          <p class="muted" id="pageSub" data-i18n="hdr_sub">LAN cable fixing, USB auto-driver, &amp; direct PDF/Word printing</p>
+        </div>
+        <div class="topbar-actions">
+          <select id="langSelect" class="select-pill">
+            <option value="gu">ગુજરાતી (Gujlish)</option>
+            <option value="en">English</option>
+          </select>
+          <span id="adminBadge" class="badge badge-warn">Standard User</span>
+          <button id="btnElevate" class="btn btn-amber hidden" data-i18n="btn_elevate">Restart as Admin</button>
+          <button id="btnRefreshAll" class="btn btn-outline" data-i18n="btn_refresh">↻ Refresh</button>
+        </div>
+      </header>
+
+      <!-- Live Toast / Alert Container -->
+      <div id="toastContainer" class="toast-container"></div>
+
+      <!-- TAB 1: DASHBOARD & AUTO-FIX -->
+      <section class="tab-panel active" id="tab-dashboard">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label" data-i18n="kpi_spooler">Print Spooler</div>
+            <div class="kpi-value" id="kpiSpooler">—</div>
+            <div class="kpi-sub" id="kpiStuck">Stuck files: 0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label" data-i18n="kpi_lan">Active LAN / Ethernet</div>
+            <div class="kpi-value" id="kpiLan">—</div>
+            <div class="kpi-sub" id="kpiLanSub">Checking adapters...</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label" data-i18n="kpi_printers">Physical Printers</div>
+            <div class="kpi-value" id="kpiPrinters">—</div>
+            <div class="kpi-sub" id="kpiPrintersSub">Offline/Error check</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label" data-i18n="kpi_usb">USB Printers</div>
+            <div class="kpi-value" id="kpiUsb">—</div>
+            <div class="kpi-sub" id="kpiUsbSub">Plug &amp; Play status</div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2 data-i18n="autofix_title">⚡ Universal Printer Auto-Fixer</h2>
+            </div>
+            <p class="muted" data-i18n="autofix_desc">Select any printer (LAN, WSD, or USB) to automatically fix offline errors, stuck spooler, SNMP bug, firewall, &amp; drivers.</p>
+
+            <div class="form-grid">
+              <div class="form-group">
+                <label data-i18n="lbl_select_printer">Select Printer</label>
+                <select id="autoFixPrinter" class="input"></select>
+              </div>
+              <div class="form-group">
+                <label data-i18n="lbl_optional_ip">Optional LAN IP (to bind/update)</label>
+                <input type="text" id="autoFixIp" class="input" placeholder="e.g. 192.168.15.50 (optional)" />
+              </div>
+            </div>
+
+            <div class="btn-row">
+              <button id="btnRunAutoFix" class="btn btn-primary" data-i18n="btn_run_autofix">⚡ Auto-Fix Selected Printer</button>
+              <button id="btnQuickClearSpool" class="btn btn-outline" data-i18n="btn_clear_spool">Clear Stuck Print Queue</button>
+            </div>
+
+            <div id="autoFixSteps" class="steps-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 data-i18n="advice_title">💡 Detected Setup Advice</h2>
+            </div>
+            <div id="adviceBox" class="advice-box"></div>
+
+            <div class="card-header mt-16">
+              <h2 data-i18n="activity_title">📡 Live Watchdog &amp; Activity Log</h2>
+            </div>
+            <div id="activityLog" class="log-box"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: PRINT PDF / WORD -->
+      <section class="tab-panel" id="tab-print">
+        <div class="two-col print-layout">
+          <div class="card">
+            <div class="card-header">
+              <h2 data-i18n="print_upload_title">📄 Upload PDF, Word, Text, or Image</h2>
+            </div>
+
+            <div id="dropZone" class="drop-zone">
+              <div class="drop-icon">📂</div>
+              <div class="drop-title" data-i18n="drop_title">Drag &amp; Drop PDF or Word (.docx) file here</div>
+              <div class="muted small" data-i18n="drop_sub">Supports: .pdf, .docx, .doc, .txt, .png, .jpg, .bmp</div>
+              <input type="file" id="fileInput" accept=".pdf,.docx,.doc,.txt,.png,.jpg,.jpeg,.bmp" hidden />
+              <button id="btnBrowseFile" class="btn btn-outline mt-10" data-i18n="btn_browse">Choose File</button>
+            </div>
+
+            <div id="uploadedMeta" class="uploaded-meta hidden">
+              <div><strong id="docName">—</strong></div>
+              <div class="muted small"><span id="docPages">0</span> pages • <span id="docConverter">—</span></div>
+            </div>
+
+            <div class="form-grid mt-14">
+              <div class="form-group full">
+                <label data-i18n="lbl_target_printer">Target Printer (LAN / USB)</label>
+                <select id="printPrinterSelect" class="input"></select>
+              </div>
+              <div class="form-group">
+                <label data-i18n="lbl_copies">Copies</label>
+                <input type="number" id="printCopies" class="input" value="1" min="1" max="25" />
+              </div>
+              <div class="form-group">
+                <label data-i18n="lbl_page_range">Page Range</label>
+                <input type="text" id="printPageRange" class="input" placeholder="all (or e.g. 1-3, 5)" />
+              </div>
+            </div>
+
+            <div class="check-stack mt-10">
+              <label class="switch-row">
+                <input type="checkbox" id="chkGrayscale" />
+                <span data-i18n="chk_grayscale">Print in Black &amp; White (Grayscale)</span>
+              </label>
+              <label class="switch-row">
+                <input type="checkbox" id="chkAutoFixPrint" checked />
+                <span data-i18n="chk_autofix_print">Auto-Fix Printer (Offline/Spooler) before printing</span>
+              </label>
+            </div>
+
+            <button id="btnSendPrint" class="btn btn-primary btn-lg mt-14" disabled data-i18n="btn_print_now">🖨️ Print Document Now</button>
+          </div>
+
+          <div class="card">
+            <div class="card-header preview-hdr">
+              <h2 data-i18n="preview_title">👁️ Document Preview</h2>
+              <div class="preview-pager hidden" id="previewPager">
+                <button id="btnPrevPage" class="btn btn-sm btn-outline">◀</button>
+                <span id="previewPageLabel">1 / 1</span>
+                <button id="btnNextPage" class="btn btn-sm btn-outline">▶</button>
+              </div>
+            </div>
+            <div id="previewBox" class="preview-box">
+              <p class="muted" data-i18n="preview_empty">Upload a PDF or Word file to preview pages before printing.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: LAN PRINTER SCANNER -->
+      <section class="tab-panel" id="tab-lan">
+        <div class="card">
+          <div class="card-header">
+            <h2 data-i18n="lan_scan_title">🌐 Discover LAN Cable Printers</h2>
+          </div>
+
+          <div class="lan-controls">
+            <div class="form-group flex-1">
+              <label data-i18n="lbl_subnet">Network Adapter / IP Range</label>
+              <select id="scanTargetSelect" class="input"></select>
+            </div>
+            <div class="form-group">
+              <label data-i18n="lbl_custom_cidr">Or Custom IP / Range</label>
+              <input type="text" id="scanCustomTarget" class="input" placeholder="e.g. 192.168.15.0/24" />
+            </div>
+            <div class="form-group align-end">
+              <button id="btnScanLan" class="btn btn-primary" data-i18n="btn_scan_lan">Scan LAN Now</button>
+            </div>
+          </div>
+
+          <div class="lan-controls mt-10">
+            <label class="switch-row">
+              <input type="checkbox" id="chkOnlyPrinters" checked />
+              <span data-i18n="chk_only_printers">Show printers only (ports 9100 / 631 / 515)</span>
+            </label>
+            <div class="inline-ip-test">
+              <input type="text" id="directIpInput" class="input" placeholder="Test single IP (e.g. 192.168.15.50)" />
+              <button id="btnTestDirectIp" class="btn btn-outline" data-i18n="btn_test_ip">Test IP</button>
+            </div>
+          </div>
+
+          <div class="table-wrap mt-14">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>IP Address</th>
+                  <th>Model / Title</th>
+                  <th>Brand</th>
+                  <th>Open Ports</th>
+                  <th>Latency</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="lanResultsBody">
+                <tr><td colspan="6" class="muted center">Click "Scan LAN Now" to find printers on your network cable.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card mt-14">
+          <div class="card-header">
+            <h2 data-i18n="bind_title">🔗 Connect Windows Printer to LAN IP (TCP/IP Port)</h2>
+          </div>
+          <div class="form-grid">
+            <div class="form-group">
+              <label data-i18n="lbl_win_printer">Windows Printer</label>
+              <select id="bindPrinterSelect" class="input"></select>
+            </div>
+            <div class="form-group">
+              <label data-i18n="lbl_printer_ip">Printer IP Address</label>
+              <input type="text" id="bindIpInput" class="input" placeholder="192.168.15.50" />
+            </div>
+            <div class="form-group">
+              <label>Port</label>
+              <select id="bindPortSelect" class="input">
+                <option value="9100">9100 (RAW / Standard)</option>
+                <option value="631">631 (IPP)</option>
+                <option value="515">515 (LPR)</option>
+              </select>
+            </div>
+          </div>
+          <label class="switch-row mt-10">
+            <input type="checkbox" id="chkDisableSnmp" checked />
+            <span data-i18n="chk_disable_snmp">Disable SNMP status polling (Prevents false "Offline" error)</span>
+          </label>
+          <div class="btn-row mt-12">
+            <button id="btnBindSwitch" class="btn btn-primary" data-i18n="btn_switch_port">Switch Selected Printer to LAN IP</button>
+            <button id="btnBindAddCopy" class="btn btn-outline" data-i18n="btn_add_lan_copy">Add New '(LAN)' Printer Copy</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: USB & AUTO-DRIVER -->
+      <section class="tab-panel" id="tab-usb">
+        <div class="card">
+          <div class="card-header row-between">
+            <h2 data-i18n="usb_title">🔌 USB Printer Auto-Detection &amp; Driver Installer</h2>
+            <button id="btnUsbScan" class="btn btn-primary" data-i18n="btn_usb_scan">↻ Scan Plugged USB Printers</button>
+          </div>
+          <p class="muted" data-i18n="usb_desc">Plug in your printer's USB cable — Windows PnP devices appear below. Click "Auto-Download Driver" to install from Windows Update or DriverStore.</p>
+
+          <div class="table-wrap mt-12">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Device Name</th>
+                  <th>Status</th>
+                  <th>Class / Service</th>
+                  <th>Driver Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="usbDevicesBody">
+                <tr><td colspan="5" class="muted center">Scanning USB printer devices...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="two-col mt-14">
+          <div class="card">
+            <div class="card-header">
+              <h2 data-i18n="driver_search_title">⬇️ Manual Model Driver Auto-Download</h2>
+            </div>
+            <p class="muted small" data-i18n="driver_search_desc">Enter your printer model (e.g. EPSON M200, HP LaserJet 1020) to search &amp; install via Windows Update.</p>
+            <div class="inline-ip-test mt-10">
+              <input type="text" id="driverModelInput" class="input" placeholder="e.g. EPSON M200 Series" />
+              <button id="btnSearchDriver" class="btn btn-primary" data-i18n="btn_download_driver">Auto-Download Driver</button>
+            </div>
+            <div id="driverResultBox" class="mt-10 muted small"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 data-i18n="inf_title">📦 Install Downloaded .INF Driver</h2>
+            </div>
+            <p class="muted small" data-i18n="inf_desc">Already downloaded a driver folder? Paste the .inf file path to install via Windows pnputil.</p>
+            <div class="inline-ip-test mt-10">
+              <input type="text" id="infPathInput" class="input" placeholder="C:\Drivers\Epson\E_YF123.INF" />
+              <button id="btnInstallInf" class="btn btn-outline" data-i18n="btn_install_inf">Install .INF</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: PRINTERS, QUEUE & FIREWALL -->
+      <section class="tab-panel" id="tab-system">
+        <div class="card">
+          <div class="card-header row-between">
+            <h2 data-i18n="all_printers_title">🖨️ Installed Windows Printers</h2>
+            <button id="btnRestartSpooler" class="btn btn-outline" data-i18n="btn_restart_spooler">Restart Print Spooler</button>
+          </div>
+          <div class="table-wrap mt-10">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Port</th>
+                  <th>Type</th>
+                  <th>Host IP</th>
+                  <th>Status</th>
+                  <th>Offline?</th>
+                  <th>SNMP</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="allPrintersBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="two-col mt-14">
+          <div class="card">
+            <div class="card-header row-between">
+              <h2 data-i18n="jobs_title">📑 Active / Stuck Print Jobs</h2>
+              <button id="btnClearSpoolSys" class="btn btn-outline btn-sm" data-i18n="btn_clear_spool">Clear Spool Queue</button>
+            </div>
+            <div class="table-wrap mt-10">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Printer</th>
+                    <th>Document</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="jobsBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 data-i18n="net_fw_title">🛡️ Network Profiles &amp; Firewall</h2>
+            </div>
+            <div id="fwSummary" class="muted small mb-10">Checking firewall...</div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Interface</th>
+                    <th>Profile</th>
+                    <th>Connectivity</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="netProfilesBody"></tbody>
+              </table>
+            </div>
+            <div class="btn-row mt-12">
+              <button id="btnFixFirewall" class="btn btn-primary" data-i18n="btn_fix_fw">Allow Printer Ports in Firewall</button>
+              <button id="btnFlushCache" class="btn btn-outline" data-i18n="btn_flush_cache">Flush ARP &amp; DNS</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
