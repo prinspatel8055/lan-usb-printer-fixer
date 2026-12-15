@@ -7,6 +7,7 @@ import shutil
 import socket
 import tempfile
 import threading
+import time
 import webbrowser
 from contextlib import asynccontextmanager
 from typing import Any
@@ -71,6 +72,7 @@ UPLOAD_CACHE_DIR = os.path.join(tempfile.gettempdir(), "lan_printer_fixer_docs")
 watchdog = AutoWatchdog()
 _doc_registry: dict[str, PreparedDocument] = {}
 _doc_lock = threading.Lock()
+_slow_state_cache: dict[str, Any] = {"ts": 0.0, "profiles": [], "firewall": None}
 
 
 class AutoFixRequest(BaseModel):
@@ -168,9 +170,14 @@ def create_app() -> FastAPI:
         interfaces = get_local_interfaces()
         printers = list_printers()
         jobs = list_print_jobs()
+        now = time.monotonic()
+        if now - _slow_state_cache["ts"] > 20.0 or _slow_state_cache["firewall"] is None:
+            _slow_state_cache["profiles"] = get_network_profiles()
+            _slow_state_cache["firewall"] = get_printer_firewall_status()
+            _slow_state_cache["ts"] = now
+        profiles = _slow_state_cache["profiles"]
+        fw = _slow_state_cache["firewall"]
         usb_devices = list_usb_printer_devices()
-        profiles = get_network_profiles()
-        fw = get_printer_firewall_status()
         return {
             "is_admin": is_admin(),
             "spooler": spooler.__dict__,
@@ -292,6 +299,11 @@ def create_app() -> FastAPI:
             )
         return {"ok": ok, "message": msg}
 
+    @app.post("/api/lan/auto-discover")
+    def api_lan_auto_discover() -> dict[str, Any]:
+        devices = watchdog.refresh_lan_discovery_now()
+        return {"ok": True, "devices": devices}
+
     @app.post("/api/lan/install-printer")
     def api_install_discovered_lan(req: InstallDiscoveredLanRequest) -> dict[str, Any]:
         ok, msg = install_discovered_lan_printer(
@@ -300,7 +312,13 @@ def create_app() -> FastAPI:
             open_ports=req.open_ports,
             disable_snmp=req.disable_snmp,
         )
-        return {"ok": ok, "message": msg}
+        installed_name = ""
+        if ok:
+            for p in list_printers():
+                if p.port_host_address == req.ip_address or (req.model_name and req.model_name.lower() in p.name.lower()):
+                    installed_name = p.name
+                    break
+        return {"ok": ok, "message": msg, "installed_name": installed_name}
 
     @app.post("/api/printers/action")
     def api_printer_action(req: PrinterActionRequest) -> dict[str, Any]:
@@ -365,11 +383,13 @@ def create_app() -> FastAPI:
     @app.post("/api/network/set-private")
     def api_net_private(req: NetProfileRequest) -> dict[str, Any]:
         ok, msg = set_profile_private(req.interface_alias)
+        _slow_state_cache["ts"] = 0.0
         return {"ok": ok, "message": msg}
 
     @app.post("/api/network/fix-firewall")
     def api_fix_fw() -> dict[str, Any]:
         ok, msg = enable_printer_firewall_rules()
+        _slow_state_cache["ts"] = 0.0
         return {"ok": ok, "message": msg}
 
     @app.post("/api/network/flush-cache")
@@ -432,10 +452,16 @@ def create_app() -> FastAPI:
 
         ready, reason_code, ready_msg = validate_printer_for_print(req.printer_name)
         if not ready:
+            suggested_lan = None
+            if reason_code == "usb_unplugged":
+                cached = watchdog.get_state().get("discovered_lan_printers") or []
+                uninstalled = [d for d in cached if not d.get("already_installed")]
+                suggested_lan = uninstalled[0] if uninstalled else (cached[0] if cached else None)
             return {
                 "ok": False,
                 "reason": reason_code,
                 "message": ready_msg,
+                "suggested_lan": suggested_lan,
                 "auto_fix": fix_report,
             }
 

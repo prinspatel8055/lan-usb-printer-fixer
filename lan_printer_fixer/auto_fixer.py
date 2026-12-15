@@ -9,7 +9,7 @@ from datetime import datetime
 
 from .admin import is_admin
 from .firewall_net import enable_printer_firewall_rules, get_network_profiles, set_profile_private
-from .network_scanner import check_tcp_port, ping_host
+from .network_scanner import check_tcp_port, ping_host, quick_auto_discover_printers
 from .printer_manager import (
     PrinterInfo,
     bind_printer_to_lan_ip,
@@ -238,13 +238,16 @@ class WatchdogEvent:
 
 
 class AutoWatchdog:
-    """Background monitor that detects new USB printers and auto-heals stuck spooler/offline states."""
+    """Background monitor that detects USB & LAN printers and auto-heals stuck spooler/offline states."""
 
     def __init__(self) -> None:
         self.enabled: bool = True
         self.auto_heal_enabled: bool = True
         self.events: list[WatchdogEvent] = []
+        self.discovered_lan_printers: list[dict] = []
         self._known_usb_ids: set[str] = set()
+        self._known_lan_ips: set[str] = set()
+        self._last_lan_scan_ts: float = 0.0
         self._initialized: bool = False
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -277,6 +280,7 @@ class AutoWatchdog:
                 "enabled": self.enabled,
                 "auto_heal_enabled": self.auto_heal_enabled,
                 "known_usb_count": len(self._known_usb_ids),
+                "discovered_lan_printers": list(self.discovered_lan_printers),
                 "events": [e.__dict__ for e in self.events[:15]],
             }
 
@@ -288,11 +292,55 @@ class AutoWatchdog:
                 self.auto_heal_enabled = bool(auto_heal_enabled)
         return self.get_state()
 
+    def refresh_lan_discovery_now(self, include_subnet_scan: bool = True) -> list[dict]:
+        """Run immediate zero-config LAN discovery and update cached printers."""
+        devices = quick_auto_discover_printers(include_subnet_scan=include_subnet_scan)
+        installed = list_printers()
+        installed_ips = {p.port_host_address for p in installed if p.port_host_address}
+
+        rows: list[dict] = []
+        for d in devices:
+            rows.append(
+                {
+                    "ip": d.ip,
+                    "display_name": d.display_name,
+                    "brand_hint": d.brand_hint,
+                    "open_ports": d.open_ports,
+                    "ports_summary": d.ports_summary,
+                    "latency_ms": d.latency_ms,
+                    "already_installed": d.ip in installed_ips,
+                }
+            )
+        with self._lock:
+            self.discovered_lan_printers = rows
+            self._last_lan_scan_ts = time.monotonic()
+            new_ips = {r["ip"] for r in rows} - self._known_lan_ips
+            self._known_lan_ips = {r["ip"] for r in rows}
+        for r in rows:
+            if r["ip"] in new_ips:
+                self._add_event(
+                    "lan_detected",
+                    f"LAN Printer Detected: {r['display_name']}",
+                    f"Found at {r['ip']} ({r['ports_summary']}) — Ready to Auto-Install or Switch!",
+                )
+        return rows
+
     def _loop(self) -> None:
+        # Wait briefly so fast test lifespans exit cleanly without spawning heavy scans
+        if self._stop_event.wait(0.8):
+            return
+        # Fast initial multicast + ARP pass (~1.8s) so plugged LAN printers appear immediately
+        try:
+            if self.enabled:
+                self.refresh_lan_discovery_now(include_subnet_scan=False)
+        except Exception:
+            pass
         while not self._stop_event.is_set():
             try:
                 if self.enabled:
                     self._poll_once()
+                    if time.monotonic() - self._last_lan_scan_ts >= 30.0:
+                        self.refresh_lan_discovery_now(include_subnet_scan=True)
             except Exception:
                 pass
             self._stop_event.wait(5.0)

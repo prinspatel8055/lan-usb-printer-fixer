@@ -81,7 +81,42 @@ class SpoolerHealth:
 
 
 def get_spooler_health() -> SpoolerHealth:
-    """Return current Print Spooler service status and pending spool file count."""
+    """Return current Print Spooler service status and pending spool file count instantaneously."""
+    spool_dir = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "spool", "PRINTERS")
+    stuck_cnt = 0
+    try:
+        if os.path.isdir(spool_dir):
+            with os.scandir(spool_dir) as it:
+                stuck_cnt = sum(1 for entry in it if entry.is_file())
+    except Exception:
+        stuck_cnt = 0
+
+    try:
+        import win32service
+        import win32serviceutil
+
+        state_code = win32serviceutil.QueryServiceStatus("Spooler")[1]
+        state_map = {
+            win32service.SERVICE_STOPPED: "Stopped",
+            win32service.SERVICE_START_PENDING: "Starting",
+            win32service.SERVICE_STOP_PENDING: "Stopping",
+            win32service.SERVICE_RUNNING: "Running",
+            win32service.SERVICE_PAUSED: "Paused",
+        }
+        status_str = state_map.get(state_code, "Unknown")
+        start_type = "Automatic"
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\Spooler") as k:
+                start_val, _ = winreg.QueryValueEx(k, "Start")
+                start_type = {2: "Automatic", 3: "Manual", 4: "Disabled"}.get(int(start_val), "Unknown")
+        except Exception:
+            pass
+        return SpoolerHealth(status_str, start_type, stuck_cnt, spool_dir)
+    except Exception:
+        pass
+
     ps = r"""
     $svc = Get-Service -Name Spooler -ErrorAction SilentlyContinue
     $spoolDir = Join-Path $env:SystemRoot 'System32\spool\PRINTERS'
@@ -98,17 +133,127 @@ def get_spooler_health() -> SpoolerHealth:
     """
     data, err = run_powershell_json(ps, timeout=12)
     if err or not isinstance(data, dict):
-        return SpoolerHealth("Unknown", "Unknown", 0, r"C:\Windows\System32\spool\PRINTERS")
+        return SpoolerHealth("Unknown", "Unknown", stuck_cnt, spool_dir)
     return SpoolerHealth(
         service_status=str(data.get("Status", "Unknown")),
         start_type=str(data.get("StartType", "Unknown")),
-        stuck_files_count=int(data.get("StuckFiles") or 0),
-        spool_dir=str(data.get("SpoolDir") or r"C:\Windows\System32\spool\PRINTERS"),
+        stuck_files_count=int(data.get("StuckFiles") or stuck_cnt),
+        spool_dir=str(data.get("SpoolDir") or spool_dir),
     )
 
 
+def _read_tcpip_port_registry() -> dict[str, tuple[str, bool | None]]:
+    """Read Standard TCP/IP port HostAddress & SNMP Enabled flag directly from Windows Registry."""
+    info: dict[str, tuple[str, bool | None]] = {}
+    try:
+        import winreg
+
+        base = r"SYSTEM\CurrentControlSet\Control\Print\Monitors\Standard TCP/IP Port\Ports"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as root_key:
+            idx = 0
+            while True:
+                try:
+                    sub_name = winreg.EnumKey(root_key, idx)
+                    idx += 1
+                except OSError:
+                    break
+                try:
+                    with winreg.OpenKey(root_key, sub_name) as pk:
+                        host = ""
+                        for field_name in ("HostName", "IPAddress"):
+                            try:
+                                val, _ = winreg.QueryValueEx(pk, field_name)
+                                if val:
+                                    host = str(val).strip()
+                                    break
+                            except OSError:
+                                pass
+                        snmp_val: bool | None = None
+                        try:
+                            s, _ = winreg.QueryValueEx(pk, "SNMP Enabled")
+                            snmp_val = bool(int(s))
+                        except OSError:
+                            pass
+                        info[sub_name] = (host, snmp_val)
+                except OSError:
+                    continue
+    except Exception:
+        pass
+    return info
+
+
+def _decode_win32_printer_status(status_code: int, work_offline: bool) -> str:
+    if status_code & 0x0002:
+        return "Error"
+    if status_code & 0x0001:
+        return "Paused"
+    if (status_code & 0x0080) or work_offline:
+        return "Offline"
+    if status_code & 0x0400:
+        return "Printing"
+    if status_code & 0x1000:
+        return "PaperOut"
+    return "Normal"
+
+
 def list_printers() -> list[PrinterInfo]:
-    """List installed Windows printers merged with port and WMI offline/default flags."""
+    """List installed Windows printers instantaneously via win32print + registry (with PowerShell fallback)."""
+    try:
+        import win32print
+
+        raw_printers = win32print.EnumPrinters(
+            win32print.PRINTER_ENUM_LOCAL | win32print.PRINTER_ENUM_CONNECTIONS, None, 2
+        )
+        try:
+            default_name = win32print.GetDefaultPrinter()
+        except Exception:
+            default_name = ""
+
+        port_monitors: dict[str, str] = {}
+        try:
+            for pt in win32print.EnumPorts(None, 2):
+                port_monitors[str(pt.get("pName", ""))] = str(pt.get("pMonitorName", ""))
+        except Exception:
+            pass
+
+        tcp_reg = _read_tcpip_port_registry()
+
+        printers: list[PrinterInfo] = []
+        for rp in raw_printers:
+            name = str(rp.get("pPrinterName", ""))
+            port_name = str(rp.get("pPortName", ""))
+            driver_name = str(rp.get("pDriverName", ""))
+            attrs = int(rp.get("Attributes") or 0)
+            status_code = int(rp.get("Status") or 0)
+            work_offline = bool(attrs & 0x0400)  # PRINTER_ATTRIBUTE_WORK_OFFLINE
+            shared = bool(attrs & 0x0008)        # PRINTER_ATTRIBUTE_SHARED
+
+            host_addr, snmp_enabled = tcp_reg.get(port_name, ("", None))
+            if not host_addr and port_name.lower().startswith("http"):
+                m = re.search(r"://([^/:]+)", port_name)
+                if m:
+                    host_addr = m.group(1)
+
+            printers.append(
+                PrinterInfo(
+                    name=name,
+                    driver_name=driver_name,
+                    port_name=port_name,
+                    port_host_address=host_addr,
+                    port_monitor=port_monitors.get(port_name, ""),
+                    status=_decode_win32_printer_status(status_code, False),
+                    work_offline=work_offline,
+                    is_default=(name == default_name),
+                    shared=shared,
+                    job_count=int(rp.get("cJobs") or 0),
+                    snmp_enabled=snmp_enabled,
+                )
+            )
+        printers.sort(key=lambda p: (1 if p.is_virtual else 0, 0 if p.is_default else 1, p.name.lower()))
+        return printers
+    except Exception:
+        pass
+
     ps = r"""
     $printers = Get-Printer -ErrorAction SilentlyContinue
     $ports = Get-PrinterPort -ErrorAction SilentlyContinue
@@ -149,7 +294,7 @@ def list_printers() -> list[PrinterInfo]:
     if isinstance(data, dict):
         data = [data]
 
-    printers: list[PrinterInfo] = []
+    printers = []
     for row in data:
         printers.append(
             PrinterInfo(
@@ -171,7 +316,54 @@ def list_printers() -> list[PrinterInfo]:
 
 
 def list_print_jobs(printer_name: str | None = None) -> list[PrintJobInfo]:
-    """List pending/errored print jobs across all printers or a specific printer."""
+    """List pending/errored print jobs instantaneously via win32print."""
+    try:
+        import win32print
+
+        target_names = [printer_name] if printer_name else [p.name for p in list_printers()]
+        jobs: list[PrintJobInfo] = []
+        for pname in target_names:
+            try:
+                h = win32print.OpenPrinter(pname)
+                try:
+                    raw_jobs = win32print.EnumJobs(h, 0, 100, 1)
+                    for rj in raw_jobs:
+                        st_str = str(rj.get("pStatus") or "")
+                        st_code = int(rj.get("Status") or 0)
+                        if not st_str:
+                            flags = []
+                            if st_code & 0x0002:
+                                flags.append("Error")
+                            if st_code & 0x0010:
+                                flags.append("Printing")
+                            if st_code & 0x0001:
+                                flags.append("Paused")
+                            if st_code & 0x0020:
+                                flags.append("Offline")
+                            if st_code & 0x2000:
+                                flags.append("Retained")
+                            st_str = ", ".join(flags) or "Queued"
+                        sub = rj.get("Submitted")
+                        sub_str = sub.strftime("%Y-%m-%d %H:%M:%S") if hasattr(sub, "strftime") else str(sub or "")
+                        jobs.append(
+                            PrintJobInfo(
+                                job_id=int(rj.get("JobId") or 0),
+                                printer_name=pname,
+                                document_name=str(rj.get("pDocument") or ""),
+                                user_name=str(rj.get("pUserName") or ""),
+                                job_status=st_str,
+                                size_bytes=int(rj.get("Size") or 0),
+                                submitted_time=sub_str,
+                            )
+                        )
+                finally:
+                    win32print.ClosePrinter(h)
+            except Exception:
+                continue
+        return jobs
+    except Exception:
+        pass
+
     if printer_name:
         target = f"-PrinterName {_ps_quote(printer_name)}"
         ps = (

@@ -13,6 +13,8 @@ const I18N = {
     hdr_sub: "LAN cable fixing, USB auto-driver, ane direct PDF/Word printing",
     btn_elevate: "Admin tarike Restart karo",
     btn_refresh: "↻ Refresh",
+    auto_lan_title: "🌐 LAN Cable Printer Auto-Detected (Internet vagar j kaam kare chhe)",
+    btn_autodetect: "↻ Auto-Detect LAN",
     kpi_spooler: "Print Spooler",
     kpi_lan: "Active LAN / Ethernet",
     kpi_printers: "Installed Printers",
@@ -79,6 +81,8 @@ const I18N = {
     hdr_sub: "LAN cable fixing, USB auto-driver, & direct PDF/Word printing",
     btn_elevate: "Restart as Admin",
     btn_refresh: "↻ Refresh",
+    auto_lan_title: "🌐 LAN Cable Printer Auto-Detected (No Internet Required)",
+    btn_autodetect: "↻ Auto-Detect LAN",
     kpi_spooler: "Print Spooler",
     kpi_lan: "Active LAN / Ethernet",
     kpi_printers: "Physical Printers",
@@ -238,10 +242,72 @@ function renderState(s) {
   // Advice & Watchdog
   renderAdvice(s);
   renderWatchdog(s.watchdog);
+  renderAutoDetectedLan(s.watchdog.discovered_lan_printers || []);
   renderUsbDevices(s.usb_devices);
   renderPrintersTable(s.printers);
   renderJobsTable(s.jobs);
   renderNetworkTable(s.network_profiles, s.firewall);
+}
+
+function renderAutoDetectedLan(devices) {
+  const card = $("autoLanCard");
+  const listEl = $("autoLanList");
+  const summaryEl = $("autoLanSummary");
+  if (!devices || !devices.length) {
+    card.classList.remove("hidden");
+    summaryEl.textContent = currentLang === "gu"
+      ? "LAN cable check thai rahyu chhe — printer ON rakhine 'Auto-Detect LAN' dabavi shako chho."
+      : "Checking LAN cable — keep printer powered ON or click 'Auto-Detect LAN'.";
+    listEl.innerHTML = "";
+    return;
+  }
+  card.classList.remove("hidden");
+  summaryEl.textContent = currentLang === "gu"
+    ? `${devices.length} LAN Printer(s) maliya chhe (Internet ni koi jarur nathi) — 1 click ma Windows ma Auto-Install karo:`
+    : `Found ${devices.length} LAN Printer(s) (No internet required) — 1-click Auto-Install into Windows:`;
+  listEl.innerHTML = "";
+  devices.slice(0, 6).forEach((d) => {
+    const btn = document.createElement("button");
+    btn.className = d.already_installed ? "btn btn-sm btn-outline" : "btn btn-sm btn-primary";
+    btn.textContent = d.already_installed
+      ? `✔ ${d.display_name} (${d.ip} • Ready)`
+      : `⚡ Auto-Install ${d.display_name} (${d.ip} • ${d.latency_ms ?? "?"}ms)`;
+    btn.onclick = () => autoInstallLanAndSelect(d);
+    listEl.appendChild(btn);
+  });
+}
+
+async function autoInstallLanAndSelect(d, thenPrint = false) {
+  toast(`Auto-installing '${d.display_name}' (${d.ip})...`);
+  try {
+    const res = await apiJson("/api/lan/install-printer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ip_address: d.ip,
+        model_name: d.display_name,
+        open_ports: d.open_ports || [9100, 631],
+        disable_snmp: true,
+      }),
+    });
+    toast(res.message, res.ok ? "ok" : "err");
+    if (!res.ok) {
+      if (res.message.toLowerCase().includes("administrator")) {
+        toast(currentLang === "gu" ? "Upar 'Restart as Admin' button dabavo ane pachi Auto-Install karo!" : "Click 'Restart as Admin' at the top first!", "err");
+      }
+      return;
+    }
+    await refreshState(true);
+    if (res.installed_name) {
+      $("printPrinterSelect").value = res.installed_name;
+      $("autoFixPrinter").value = res.installed_name;
+    }
+    if (thenPrint && uploadedDoc) {
+      $("btnSendPrint").click();
+    }
+  } catch (err) {
+    toast(err.message, "err");
+  }
 }
 
 function populatePrinterSelect(sel, list, includeAllOption) {
@@ -628,6 +694,14 @@ function initEvents() {
 
   $("langSelect").addEventListener("change", (e) => applyLang(e.target.value));
   $("btnRefreshAll").addEventListener("click", () => refreshState(false));
+  $("btnAutoDiscoverNow").addEventListener("click", async () => {
+    toast(currentLang === "gu" ? "LAN cable par printers shodhi rahyo chhu..." : "Auto-detecting LAN printers...");
+    try {
+      const res = await apiJson("/api/lan/auto-discover", { method: "POST" });
+      renderAutoDetectedLan(res.devices || []);
+      toast(`Found ${(res.devices || []).length} LAN printer(s).`, "ok");
+    } catch (err) { toast(err.message, "err"); }
+  });
   $("btnElevate").addEventListener("click", async () => {
     const res = await apiJson("/api/elevate", { method: "POST" });
     toast(res.message, res.ok ? "ok" : "err");
@@ -693,10 +767,16 @@ function initEvents() {
       if (res.ok) {
         alertBox.innerHTML = `<div class="step-item ok"><strong>✔ Print Sent</strong><div class="small muted">${res.message}</div></div>`;
       } else {
+        const sug = res.suggested_lan;
+        const autoBtn = sug
+          ? `<button class="btn btn-sm btn-primary" id="btnAutoInstallAndPrint">⚡ Auto-Install ${sug.display_name} (${sug.ip}) &amp; Print Now</button>`
+          : "";
         const lanBtn = (res.reason === "usb_unplugged" || res.reason === "lan_unreachable")
-          ? `<div class="mt-10"><button class="btn btn-sm btn-primary" id="btnJumpLanFromPrint">🌐 Go to LAN Printer Scanner</button></div>`
+          ? `<div class="btn-row mt-10">${autoBtn}<button class="btn btn-sm btn-outline" id="btnJumpLanFromPrint">🌐 Go to LAN Printer Scanner</button></div>`
           : "";
         alertBox.innerHTML = `<div class="step-item fail"><strong>✖ Print Blocked / Error</strong><div class="small">${res.message}</div>${lanBtn}</div>`;
+        const instBtn = $("btnAutoInstallAndPrint");
+        if (instBtn && sug) instBtn.onclick = () => autoInstallLanAndSelect(sug, true);
         const jumpBtn = $("btnJumpLanFromPrint");
         if (jumpBtn) jumpBtn.onclick = () => { switchTab("lan"); scanLan(); };
       }

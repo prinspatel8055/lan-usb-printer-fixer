@@ -96,29 +96,83 @@ class DiscoveredDevice:
         return self.brand_hint or "Network Device"
 
 
+def _netmask_to_prefix(netmask: str | None) -> int:
+    if not netmask:
+        return 24
+    try:
+        return ipaddress.IPv4Network(f"0.0.0.0/{netmask}").prefixlen
+    except Exception:
+        return 24
+
+
 def get_local_interfaces() -> list[NetworkInterfaceInfo]:
-    """Return active non-loopback IPv4 interfaces from Windows."""
+    """Return active non-loopback IPv4 interfaces instantaneously via psutil (with PowerShell fallback)."""
+    try:
+        import psutil
+
+        addrs = psutil.net_if_addrs()
+        stats = psutil.net_if_stats()
+        interfaces: list[NetworkInterfaceInfo] = []
+
+        for alias, addr_list in addrs.items():
+            lower_alias = alias.lower()
+            if any(skip in lower_alias for skip in ("loopback", "vethernet", "vmware", "virtualbox", "bluetooth", "hyper-v")):
+                continue
+            st = stats.get(alias)
+            is_up = bool(st.isup) if st else False
+            if not is_up:
+                continue
+
+            ipv4 = None
+            mac = ""
+            for a in addr_list:
+                if a.family == socket.AF_INET and a.address and not a.address.startswith("127."):
+                    ipv4 = a
+                elif getattr(psutil, "AF_LINK", None) == a.family and a.address:
+                    mac = a.address
+
+            if ipv4 is None:
+                continue
+
+            ip_str = ipv4.address
+            prefix = _netmask_to_prefix(ipv4.netmask)
+            is_eth = ("ethernet" in lower_alias or "local area" in lower_alias or "lan" in lower_alias) and "wi-fi" not in lower_alias
+            interfaces.append(
+                NetworkInterfaceInfo(
+                    alias=alias,
+                    description=alias,
+                    status="Up" if is_up else "Disconnected",
+                    ip_address=ip_str,
+                    prefix_length=prefix,
+                    gateway="",
+                    mac_address=mac,
+                    is_ethernet=is_eth,
+                    is_apipa=ip_str.startswith("169.254."),
+                )
+            )
+
+        if interfaces:
+            interfaces.sort(key=lambda i: (0 if i.status.lower() == "up" else 1, 0 if i.is_ethernet else 1, i.alias))
+            return interfaces
+    except Exception:
+        pass
+
     ps = r"""
     $adapters = Get-NetAdapter -ErrorAction SilentlyContinue
     $adapterMap = @{}
     foreach ($a in $adapters) { $adapterMap[$a.InterfaceIndex] = $a }
     $ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Where-Object { $_.IPAddress -ne '127.0.0.1' -and $_.PrefixOrigin -ne 'WellKnown' }
-    $routes = Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue
-    $gwMap = @{}
-    foreach ($r in $routes) {
-        if (-not $gwMap.ContainsKey($r.InterfaceIndex)) { $gwMap[$r.InterfaceIndex] = $r.NextHop }
-    }
     $out = foreach ($ip in $ips) {
         $a = $adapterMap[$ip.InterfaceIndex]
-        if ($null -eq $a) { continue }
+        if ($null -eq $a -or $a.Status -ne 'Up') { continue }
         [PSCustomObject]@{
             Alias = $ip.InterfaceAlias
             Description = $a.InterfaceDescription
             Status = [string]$a.Status
             IPAddress = $ip.IPAddress
             PrefixLength = [int]$ip.PrefixLength
-            Gateway = if ($gwMap.ContainsKey($ip.InterfaceIndex)) { $gwMap[$ip.InterfaceIndex] } else { '' }
+            Gateway = ''
             MacAddress = [string]$a.MacAddress
             MediaType = [string]$a.PhysicalMediaType
         }
@@ -131,7 +185,7 @@ def get_local_interfaces() -> list[NetworkInterfaceInfo]:
     if isinstance(data, dict):
         data = [data]
 
-    interfaces: list[NetworkInterfaceInfo] = []
+    interfaces = []
     for row in data:
         alias = str(row.get("Alias", ""))
         desc = str(row.get("Description", ""))
@@ -155,7 +209,6 @@ def get_local_interfaces() -> list[NetworkInterfaceInfo]:
                 is_apipa=ip.startswith("169.254."),
             )
         )
-    # Put Ethernet Up interfaces first
     interfaces.sort(key=lambda i: (0 if i.status.lower() == "up" else 1, 0 if i.is_ethernet else 1, i.alias))
     return interfaces
 
@@ -441,3 +494,101 @@ def scan_lan_for_printers(
 
     results.sort(key=lambda d: (0 if d.is_likely_printer else 1, ipaddress.IPv4Address(d.ip)))
     return results
+
+
+def _build_mdns_ptr_query(service_name: str) -> bytes:
+    """Build a standard mDNS PTR query packet for service discovery (e.g. _ipp._tcp.local)."""
+    header = b"\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+    qname = b""
+    for label in service_name.strip(".").split("."):
+        b = label.encode("ascii")
+        qname += bytes([len(b)]) + b
+    qname += b"\x00"
+    return header + qname + b"\x00\x0c\x00\x01"  # PTR, IN
+
+
+def discover_multicast_printer_ips(local_ips: list[str] | None = None, timeout: float = 1.4) -> list[str]:
+    """Send WS-Discovery (3702) and mDNS (5353) multicast probes to find LAN printers without internet/router."""
+    if local_ips is None:
+        local_ips = [i.ip_address for i in get_local_interfaces() if i.status.lower() == "up"]
+
+    found: set[str] = set()
+    local_set = set(local_ips)
+
+    wsd_probe = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" '
+        b'xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing" '
+        b'xmlns:wsd="http://schemas.xmlsoap.org/ws/2005/04/discovery">'
+        b"<soap:Header>"
+        b"<wsa:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</wsa:Action>"
+        b"<wsa:MessageID>urn:uuid:11111111-2222-3333-4444-555555555555</wsa:MessageID>"
+        b"<wsa:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</wsa:To>"
+        b"</soap:Header>"
+        b"<soap:Body><wsd:Probe/></soap:Body></soap:Envelope>"
+    )
+    mdns_queries = [
+        _build_mdns_ptr_query("_ipp._tcp.local"),
+        _build_mdns_ptr_query("_printer._tcp.local"),
+        _build_mdns_ptr_query("_pdl-datastream._tcp.local"),
+    ]
+
+    for lip in local_ips or ["0.0.0.0"]:
+        for mcast_addr, mcast_port, payloads in (
+            ("239.255.255.250", 3702, [wsd_probe]),
+            ("224.0.0.251", 5353, mdns_queries),
+        ):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+            try:
+                sock.settimeout(0.35)
+                if lip != "0.0.0.0":
+                    sock.bind((lip, 0))
+                    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(lip))
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+                for pkt in payloads:
+                    sock.sendto(pkt, (mcast_addr, mcast_port))
+                deadline = time.perf_counter() + timeout / max(1, len(local_ips) * 2)
+                while time.perf_counter() < deadline:
+                    try:
+                        _data, addr = sock.recvfrom(4096)
+                        if addr[0] not in local_set and not addr[0].startswith("127."):
+                            found.add(addr[0])
+                    except socket.timeout:
+                        break
+            except Exception:
+                pass
+            finally:
+                sock.close()
+
+    return sorted(found, key=lambda ip: ipaddress.IPv4Address(ip))
+
+
+def quick_auto_discover_printers(include_subnet_scan: bool = True) -> list[DiscoveredDevice]:
+    """Zero-config LAN discovery combining WS-Discovery/mDNS multicast, ARP table, and Ethernet subnets."""
+    ifaces = get_local_interfaces()
+    eth_ifaces = [i for i in ifaces if i.is_ethernet and i.status.lower() == "up"]
+    active_ifaces = eth_ifaces or [i for i in ifaces if i.status.lower() == "up"]
+    local_ips = [i.ip_address for i in active_ifaces]
+
+    candidates: list[str] = []
+    # 1. Multicast discovery works even on direct PC<->Printer cable (169.254.x.x) or isolated switch
+    for ip in discover_multicast_printer_ips(local_ips=local_ips, timeout=1.4):
+        if ip not in candidates and ip not in local_ips:
+            candidates.append(ip)
+
+    # 2. ARP neighbor table
+    for ip in get_arp_neighbors():
+        if ip not in candidates and ip not in local_ips:
+            candidates.append(ip)
+
+    # 3. Full /24 scan on Ethernet interfaces
+    if include_subnet_scan:
+        for iface in eth_ifaces:
+            for ip in parse_target_ips(iface.cidr, local_ip=iface.ip_address):
+                if ip not in candidates and ip not in local_ips:
+                    candidates.append(ip)
+
+    devices = scan_lan_for_printers(candidates, max_workers=64, only_printers=True)
+    # Sort lowest latency first so directly attached / local-desk printer is #1
+    devices.sort(key=lambda d: (d.latency_ms if d.latency_ms is not None else 9999.0, ipaddress.IPv4Address(d.ip)))
+    return devices

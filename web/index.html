@@ -76,6 +76,20 @@
       <!-- Live Toast / Alert Container -->
       <div id="toastContainer" class="toast-container"></div>
 
+      <!-- Auto-Detected LAN Printer Banner (visible on Dashboard & Print) -->
+      <div id="autoLanCard" class="card mb-10 hidden" style="border-left: 4px solid #2563eb; background: #eff6ff;">
+        <div class="row-between">
+          <div>
+            <strong data-i18n="auto_lan_title">🌐 LAN Cable Printer Auto-Detected (Internet vagar j kaam kare chhe)</strong>
+            <div class="muted small" id="autoLanSummary">Scanning...</div>
+          </div>
+          <div class="btn-row" style="margin:0">
+            <button id="btnAutoDiscoverNow" class="btn btn-sm btn-outline" data-i18n="btn_autodetect">↻ Auto-Detect LAN</button>
+          </div>
+        </div>
+        <div id="autoLanList" class="btn-row mt-10"></div>
+      </div>
+
       <!-- TAB 1: DASHBOARD & AUTO-FIX -->
       <section class="tab-panel active" id="tab-dashboard">
         <div class="kpi-grid">
