@@ -62,12 +62,29 @@ def parse_page_or_vid_pid(instance_id: str) -> tuple[str, str]:
     return "", ""
 
 
+def extract_usb_port_from_instance_id(instance_id: str) -> str:
+    """Extract Windows USB printer port like 'USB006' from a USBPRINT InstanceId if present."""
+    m = re.search(r"(USB\d{3,})", instance_id or "", flags=re.IGNORECASE)
+    return m.group(1).upper() if m else ""
+
+
+def _humanize_usbprint_model(instance_id: str) -> str:
+    """Convert 'USBPRINT\\EPSONL6170_SERIES\\...' into 'EPSON L6170 SERIES'."""
+    parts = (instance_id or "").split("\\")
+    if len(parts) >= 2 and parts[0].upper() == "USBPRINT":
+        raw = parts[1].replace("_", " ").strip()
+        raw = re.sub(r"^(EPSON|CANON|BROTHER|RICOH|HP|KYOCERA|XEROX|PANTUM)(?=[A-Z0-9])", r"\1 ", raw, flags=re.IGNORECASE)
+        return raw.title() if raw.isupper() else raw
+    return ""
+
+
 def list_usb_printer_devices() -> list[UsbPrinterDevice]:
     """Enumerate USB-connected printers and USBPRINT/problem devices from Windows PnP."""
     ps = r"""
     $entities = Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object {
         $_.PNPClass -eq 'Printer' -or
         $_.PNPClass -eq 'USBPrint' -or
+        $_.Service -eq 'usbprint' -or
         $_.DeviceID -like 'USBPRINT\*' -or
         ($_.ConfigManagerErrorCode -eq 28 -and ($_.Name -match 'Print|EPSON|HP|Canon|Brother|Ricoh|Kyocera|LaserJet|DeskJet|Pantum|Zebra'))
     }
@@ -93,19 +110,44 @@ def list_usb_printer_devices() -> list[UsbPrinterDevice]:
     if isinstance(data, dict):
         data = [data]
 
+    # Map USB VID:PID to real model name from usbprint interface (e.g. 04B8:1130 -> EPSON L6170 Series)
+    vidpid_models: dict[tuple[str, str], str] = {}
+    for r in data:
+        dev_id = str(r.get("DeviceID") or "")
+        svc = str(r.get("Service") or "")
+        name = str(r.get("Name") or "")
+        vp = parse_page_or_vid_pid(dev_id)
+        if vp != ("", "") and svc.lower() == "usbprint" and name:
+            vidpid_models[vp] = name
+
     devices: list[UsbPrinterDevice] = []
     for r in data:
+        dev_id = str(r.get("DeviceID") or "")
         err_code = int(r.get("ErrorCode") or 0)
         svc = str(r.get("Service") or "")
         pnp_cls = str(r.get("PNPClass") or "")
         name = str(r.get("Name") or "USB Printer")
-        # In Windows, USBPRINT\... is the USB bus wrapper ("No drivers are installed" is false when Printer class exists,
-        # whereas error_code 28 means missing driver).
+
+        # Skip intermediate usbprint wrapper if a Printer-class USBPRINT child exists (avoid duplicate rows)
+        if svc.lower() == "usbprint" and not dev_id.upper().startswith("USBPRINT\\"):
+            continue
+
+        vp = parse_page_or_vid_pid(dev_id)
+        sibling_model = vidpid_models.get(vp, "")
+        if "class driver" in name.lower():
+            inferred = _humanize_usbprint_model(dev_id)
+            port_tag = extract_usb_port_from_instance_id(dev_id)
+            if inferred:
+                name = f"{inferred} ({port_tag})" if port_tag else inferred
+            svc = svc or "IPP Class Driver"
+        elif err_code == 28 and sibling_model and sibling_model.lower() not in name.lower():
+            name = f"{sibling_model} — {name}"
+
         driver_ok = err_code == 0 and (pnp_cls.lower() in ("printer", "usbprint") or bool(svc))
         devices.append(
             UsbPrinterDevice(
                 friendly_name=name,
-                instance_id=str(r.get("DeviceID") or ""),
+                instance_id=dev_id,
                 pnp_class=pnp_cls,
                 status=str(r.get("Status") or "Unknown"),
                 manufacturer=str(r.get("Manufacturer") or ""),
@@ -115,6 +157,8 @@ def list_usb_printer_devices() -> list[UsbPrinterDevice]:
                 service=svc,
             )
         )
+    # Put Printer-class devices first, then problem/scanner interfaces
+    devices.sort(key=lambda d: (0 if d.pnp_class.lower() == "printer" else 1, d.friendly_name))
     return devices
 
 

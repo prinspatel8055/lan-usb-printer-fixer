@@ -26,9 +26,22 @@ from .usb_driver_manager import (
     UsbPrinterDevice,
     auto_download_and_install_driver,
     enable_usb_printer_device,
+    extract_usb_port_from_instance_id,
     list_usb_printer_devices,
     scan_usb_plug_and_play,
 )
+
+
+def _is_usb_port_connected(port_name: str, usb_devices: list[UsbPrinterDevice]) -> bool:
+    """Return True if a specific Windows USB port (e.g. USB006) matches a plugged-in USB printer."""
+    p_up = (port_name or "").strip().upper()
+    if not usb_devices:
+        return False
+    connected_ports = {extract_usb_port_from_instance_id(u.instance_id) for u in usb_devices}
+    connected_ports.discard("")
+    if connected_ports:
+        return p_up in connected_ports
+    return any(u.pnp_class.lower() in ("printer", "usbprint") and not u.needs_driver for u in usb_devices)
 
 
 @dataclass
@@ -151,13 +164,14 @@ def auto_fix_specific_printer(
                     ),
                     None,
                 )
-                if not usb_devices:
+                port_connected = _is_usb_port_connected(p.port_name, usb_devices)
+                if not port_connected:
                     steps.append(
                         FixStep(
                             f"USB Cable Check ({p.name})",
                             False,
-                            f"'{p.name}' is on {p.port_name} (USB), but NO USB printer cable is plugged in! "
-                            "Plug in the USB cable OR go to 'LAN Printer Scanner' to connect/install your LAN printer.",
+                            f"'{p.name}' is on {p.port_name} (USB), which is NOT currently plugged in! "
+                            "Plug its USB cable in OR switch/auto-install it as a LAN printer.",
                         )
                     )
                 elif matched_usb and matched_usb.needs_driver and run_driver_check:
@@ -204,12 +218,17 @@ def validate_printer_for_print(printer_name: str) -> tuple[bool, str, str]:
 
     if p.port_type == "USB":
         usb_devices = list_usb_printer_devices()
-        if not usb_devices:
+        if not _is_usb_port_connected(p.port_name, usb_devices):
+            connected_hints = [
+                f"{u.friendly_name} ({extract_usb_port_from_instance_id(u.instance_id) or 'USB'})"
+                for u in usb_devices
+                if not u.needs_driver
+            ]
+            hint_txt = f" Plugged USB printer detected: {', '.join(connected_hints)}." if connected_hints else ""
             return (
                 False,
                 "usb_unplugged",
-                f"'{p.name}' haal {p.port_name} (USB) port par set chhe ane USB cable connect nathi! "
-                "LAN Printer use karva 'LAN Printer Scanner' tab ma jai scan karine '+ Auto-Install' athva 'Switch to LAN IP' dabavo.",
+                f"'{p.name}' haal {p.port_name} (USB) port par set chhe ane aa port par cable connect nathi!{hint_txt}",
             )
 
     if p.port_type == "TCP/IP (LAN)" and p.port_host_address:

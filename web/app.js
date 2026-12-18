@@ -323,8 +323,10 @@ function populatePrinterSelect(sel, list, includeAllOption) {
     const opt = document.createElement("option");
     opt.value = p.name;
     let tag = p.work_offline ? "Offline" : p.status;
-    if (p.port_type === "USB" && appState && (!appState.usb_devices || appState.usb_devices.length === 0)) {
-      tag = "USB Unplugged";
+    if (p.port_type === "USB" && appState) {
+      const usbList = appState.usb_devices || [];
+      const portMatch = usbList.some((u) => (u.instance_id || "").toUpperCase().includes(p.port_name.toUpperCase()));
+      if (!portMatch) tag = "USB Unplugged";
     }
     opt.textContent = `${p.name} [${p.port_type} • ${tag}]`;
     sel.appendChild(opt);
@@ -332,7 +334,14 @@ function populatePrinterSelect(sel, list, includeAllOption) {
   if (prev && [...sel.options].some((o) => o.value === prev)) {
     sel.value = prev;
   } else if (!includeAllOption) {
-    const def = list.find((p) => p.is_default && !p.is_virtual) || list.find((p) => !p.is_virtual) || list[0];
+    const usbList = (appState && appState.usb_devices) || [];
+    const connectedPhysical = list.find(
+      (p) =>
+        !p.is_virtual &&
+        (p.port_type === "TCP/IP (LAN)" ||
+          (p.port_type === "USB" && usbList.some((u) => (u.instance_id || "").toUpperCase().includes(p.port_name.toUpperCase()))))
+    );
+    const def = connectedPhysical || list.find((p) => p.is_default && !p.is_virtual) || list.find((p) => !p.is_virtual) || list[0];
     if (def) sel.value = def.name;
   }
 }
